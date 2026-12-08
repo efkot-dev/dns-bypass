@@ -23,8 +23,8 @@
    /etc/dns-bypass/{urls.conf,deny-exact.lst,deny-substrings.lst},
    /var/lib/dns-bypass/, /usr/local/sbin/dns-bypass-*.sh,
    /var/log/dns-bypass/.
-4. Версии: dnsdist 1.9.x, pdns-recursor 5.2.x. Пакеты — из
-   repo.powerdns.com (pin rec-52 / dnsdist-19), НЕ из репо Debian.
+4. Версии: dnsdist, pdns-recursor последние стабильные, Пакеты — из
+   repo.powerdns.com, НЕ из репо Debian.
 5. Контейнер: без systemd, cron, отдельных демонов-наблюдателей.
    Один entrypoint.sh: запуск recursor + dnsdist + sleep-loop
    планировщик (collect/update). Падение dnsdist — супервизор поднимает;
