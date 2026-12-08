@@ -18,10 +18,16 @@ Self-hosted DNS-резолвер для сетей в РФ: **dnsdist + PowerDNS
 - Failover: рекурсор лёг → весь трафик в DoT-fallback.
 - Аудит (`dns-bypass-audit.sh`) и бенч DoT-провайдеров (`dot-unfiltered-bench.sh`).
 - Профиль `small` для RouterOS (урезанные кэши/потоки).
+- Версии: dnsdist 2.1.x / pdns-recursor 5.4.x — последние стабильные
+  из repo.powerdns.com (не Debian).
 
 ## Статус
 
 WIP. Реализовано на живом стенде; упаковка по фазам (см. AGENTS.md).
+
+Платформы образа: `linux/amd64`, `linux/arm64`.
+**armv7 не поддерживается**: PowerDNS repo не собирает armhf
+(RB4011, hAP ac2/ac3 — вне scope).
 
 ## Быстрый старт — Docker (после фазы 4)
 
@@ -37,8 +43,8 @@ docker run -d --name dns-bypass \
 
 ## MikroTik RouterOS 7 (после фазы 6)
 
-Требуется: RouterOS ≥ 7.12, устройство arm64/amd64 (RB5009, CCR2004/2116, CHR),
-свободная RAM ≥ 256 МБ, накопитель USB/NVMe под root-dir.
+Требуется: RouterOS ≥ 7.12, устройство **arm64/amd64** (RB5009, CCR2004/2116,
+hAP ax, CHR), свободная RAM ≥ 256 МБ, накопитель USB/NVMe под root-dir.
 
 ```rsc
 # появится в routeros/install.rsc — veth, NAT, mounts, envs, container
