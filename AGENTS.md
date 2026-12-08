@@ -52,6 +52,20 @@
    grep -F для deny-списков (никаких мега-regex).
 10. Профили: PROFILE=small → recursor max-cache 100k, packetcache 20k,
     threads 2, ring 10k; default — как на стенде (1M/100k/16/100k).
+11. Entrypoint (ROS-грабли mikrobill-класса):
+    - Каждый критический шаг логируется в stdout (=> /container logs):
+      set -e иначе умирает молча с exit 1; падение = die с явным сообщением.
+    - Перед стартом проверять запись в тома ($STATE,$POLICY) через touch .wtest;
+      том, смонтированный как container store/read-only, = FATAL с подсказкой
+      пересоздать каталог type=directory в rsc.
+    - Строковые значения, подставляемые в Lua-конфиг (WEB_PASSWORD, DNS_ACL),
+      санитизировать: удалять " \ | & (ломают hashPassword("...") и sed).
+      Рендер через sed с разделителем |; esc() — двойная защита (no-op на чистом
+      входе). CONTROL_KEY base64 (+/=) безопасен для Lua и sed-|.
+    - Перед стартом recursor удалять остаточный /etc/powerdns/recursor.conf
+      (конфликт форматов .conf/.yml; .yml приоритетен по докам, но мусор убираем).
+    - auto-bypass.lua сеять из approved.lst при старте (восстановление после
+      repull/рестарта), не ждать update-таймер.
 
 ## Структура
 
@@ -65,7 +79,7 @@
 ## Проверки перед коммитом (web-редактирование = вручную)
 
 ```bash
-bash -n scripts/*.sh
+bash -n scripts/*.sh docker/entrypoint.sh
 dnsdist --check-config -C /etc/dnsdist/dnsdist.conf
 pdns_recursor --config-dir=/tmp/rc-test --check-config   # песочница
 /usr/local/sbin/dns-bypass-audit.sh                       # AUDIT: PASS
@@ -75,7 +89,7 @@ pdns_recursor --config-dir=/tmp/rc-test --check-config   # песочница
 
 Фазы: 1 скелет+доки → 2 конфиги → 3 скрипты+runtime.sh → 4 Dockerfile+entrypoint
 → 5 CI multi-arch GHCR → 6 routeros/install.rsc → 7 linux/install.sh+docs.
-Текущая фаза: 5 (пересборка CI на stable-версиях), далее 6.
+Текущая фаза: 6 (первая реальная проверка на ROS; entrypoint усилен под ROS-грабли).
 
 ## Бэклог
 
