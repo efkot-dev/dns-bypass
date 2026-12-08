@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# dns-bypass / PID1: рендер конфигов, супервизор recursor+dnsdist, sleep-loop планировщик
+# dns-bypass / PID1: рендер конфигов, проверка томов, супервизор recursor+dnsdist, sleep-loop планировщик
+# Все шаги логируются в stdout (=> /container logs в ROS): set -e иначе умирает молча.
 set -euo pipefail
 
 CONF_TPL=/opt/dns-bypass/configs
@@ -8,17 +9,32 @@ RC_CONF=/etc/powerdns/recursor.yml
 STATE=/var/lib/dns-bypass
 POLICY=/etc/dns-bypass
 LOGD=/var/log/dns-bypass
+AUTO=/etc/dnsdist/conf.d/auto-bypass.lua
 
-log() { echo "$(date -Is) entrypoint: $*"; }
+log()  { echo "$(date -Is) entrypoint: $*"; }
+die()  { log "FATAL: $*"; exit 1; }
+
+log "boot profile=${PROFILE:-default} tz=${TZ:-UTC}"
 
 install -d /etc/dnsdist/conf.d /etc/powerdns/recursor.d "$POLICY" "$STATE" "$LOGD" \
-           /run/lock /var/run/pdns-recursor
+           /run/lock /var/run/pdns-recursor || die "cannot create runtime dirs"
+
+# ---------------------------------------------------------------
+# 0. Проверка записи в тома (container store / read-only = частая ROS-грабля)
+# ---------------------------------------------------------------
+for d in "$STATE" "$POLICY"; do
+  if ! touch "$d/.wtest" 2>/dev/null; then
+    die "том $d не writable (смонтирован как container store или read-only); пересоздайте каталог как type=directory в rsc"
+  fi
+  rm -f "$d/.wtest"
+done
+log "volumes writable: $STATE $POLICY"
 
 # ---------------------------------------------------------------
 # 1. Policy и manual — сеем ТОЛЬКО если нет (правки оператора живут в томе)
 # ---------------------------------------------------------------
 for f in urls.conf deny-exact.lst deny-substrings.lst; do
-  [[ -f "$POLICY/$f" ]] || cp "$CONF_TPL/dns-bypass/$f" "$POLICY/$f"
+  [[ -f "$POLICY/$f" ]] || cp "$CONF_TPL/dns-bypass/$f" "$POLICY/$f" || die "cannot seed $POLICY/$f"
 done
 [[ -f "$STATE/manual-approved.lst" ]] || : > "$STATE/manual-approved.lst"
 touch "$STATE/approved.lst" "$STATE/probed-ok.lst" "$STATE/probed-fail.lst"
@@ -28,7 +44,7 @@ touch "$STATE/approved.lst" "$STATE/probed-ok.lst" "$STATE/probed-fail.lst"
 # ---------------------------------------------------------------
 KEY_FILE="$STATE/console.key"
 if [[ ! -s "$KEY_FILE" ]]; then
-  openssl rand -base64 32 > "$KEY_FILE"
+  openssl rand -base64 32 > "$KEY_FILE" || die "openssl rand failed"
   chmod 600 "$KEY_FILE"
   log "console key generated"
 fi
@@ -49,16 +65,21 @@ case "${PROFILE:-default}" in
 esac
 
 # ---------------------------------------------------------------
-# 4. ACL / web
+# 4. Санитизация строковых значений (Lua+sed совместимость)
 # ---------------------------------------------------------------
 [[ "${WEB_PASSWORD:-CHANGE_ME}" == "CHANGE_ME" ]] && log "WARN WEB_PASSWORD=CHANGE_ME — задайте env!"
+pw_raw="${WEB_PASSWORD:-CHANGE_ME}"
+# удаляем символы, ломающие Lua-строку и sed-замену: " \ | &
+pw_safe="$(printf '%s' "$pw_raw" | tr -d '"\\|&')"
+[[ "$pw_safe" != "$pw_raw" ]] && log "WARN WEB_PASSWORD sanitized (removed \" \\ | &)"
+WEB_PASSWORD="$pw_safe"
 
-acl_quoted=""
-acl_plain=""
+# DNS_ACL: только валидные CIDR, кавычки добавляем сами (безопасно для sed |)
+acl_quoted=""; acl_plain=""
 IFS=',' read -ra nets <<< "${DNS_ACL:-127.0.0.1/32}"
 for n in "${nets[@]}"; do
   n="$(echo "$n" | tr -d '[:space:]')"
-  [[ -z "$n" ]] && continue
+  [[ "$n" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] || { log "WARN skip invalid ACL entry: $n"; continue; }
   acl_quoted+="\"$n\", "
   acl_plain+="$n, "
 done
@@ -69,6 +90,7 @@ WEB_ACL_RENDER="${acl_plain}::1/128"
 RU_SPLIT_BOOL=false
 [[ "${RU_SPLIT:-1}" == "1" ]] && RU_SPLIT_BOOL=true
 
+# esc(): no-op на sanitized-входе, двойная защита от утечки \ & |
 esc() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
 
 render() {
@@ -77,7 +99,7 @@ render() {
       -e "s|{{DNS_ACL}}|$(esc "$DNS_ACL_RENDER")|g" \
       -e "s|{{WEB_ACL}}|$(esc "$WEB_ACL_RENDER")|g" \
       -e "s|{{WEB_LISTEN}}|$(esc "${WEB_LISTEN:-0.0.0.0:8083}")|g" \
-      -e "s|{{WEB_PASSWORD}}|$(esc "${WEB_PASSWORD:-CHANGE_ME}")|g" \
+      -e "s|{{WEB_PASSWORD}}|$(esc "$WEB_PASSWORD")|g" \
       -e "s|{{RU_SPLIT}}|$RU_SPLIT_BOOL|g" \
       -e "s|{{PC_DEFAULT_SIZE}}|$PC_DEFAULT|g" \
       -e "s|{{PC_FALLBACK_SIZE}}|$PC_FALLBACK|g" \
@@ -86,32 +108,36 @@ render() {
       -e "s|{{RC_CACHE}}|$RC_CACHE|g" \
       -e "s|{{RC_PCACHE}}|$RC_PCACHE|g" \
       -e "s|{{RC_RING}}|$RC_RING|g" \
-      "$src" > "$dst"
+      "$src" > "$dst" || die "render $src -> $dst failed"
 }
 
+log "rendering configs"
 render "$CONF_TPL/dnsdist.conf" "$DD_CONF"
 render "$CONF_TPL/recursor.yml" "$RC_CONF"
 cp -f "$CONF_TPL/recursor.d/91-throttle.yml" /etc/powerdns/recursor.d/91-throttle.yml
 render "$CONF_TPL/recursor.d/93-stats-ring.yml" /etc/powerdns/recursor.d/93-stats-ring.yml
 chmod 600 "$DD_CONF"
+# defensive: убрать old-style recursor.conf, если положил пакет (конфликт форматов .conf/.yml)
+if [[ -f /etc/powerdns/recursor.conf ]]; then
+  rm -f /etc/powerdns/recursor.conf && log "removed stale /etc/powerdns/recursor.conf"
+fi
 
 # ---------------------------------------------------------------
 # 5. auto-bypass.lua: восстановление из approved при старте, иначе placeholder
 # ---------------------------------------------------------------
-AUTO=/etc/dnsdist/conf.d/auto-bypass.lua
 if [[ ! -f "$AUTO" ]]; then
   {
     echo "-- boot restore $(date -Is)"
     echo "setAutoBypassZones({"
     [[ -s "$STATE/approved.lst" ]] && sed 's/.*/  "&",/' "$STATE/approved.lst"
     echo "})"
-  } > "$AUTO"
+  } > "$AUTO" || die "cannot write $AUTO"
   log "auto-bypass restored: $(wc -l < "$STATE/approved.lst") zones"
 fi
 
+log "check-config"
 if ! dnsdist --check-config -C "$DD_CONF"; then
-  log "FATAL check-config failed — исправьте env/шаблоны"
-  exit 1
+  die "dnsdist --check-config failed (см. stderr выше: шаблонизация/ Lua-синтаксис)"
 fi
 
 # ---------------------------------------------------------------
@@ -147,12 +173,13 @@ for _ in $(seq 1 30); do
   dnsdist -C "$DD_CONF" -c -e 'showVersion()' >/dev/null 2>&1 && break
   sleep 1
 done
+dnsdist -C "$DD_CONF" -c -e 'showVersion()' >/dev/null 2>&1 || die "dnsdist не поднялся за 30с"
 
 BOOT=$(date +%s)
 COLLECT_INTERVAL="${COLLECT_INTERVAL:-60}"
 UPDATE_INTERVAL="${UPDATE_INTERVAL:-900}"
-last_collect=$((BOOT - COLLECT_INTERVAL + 20))   # первый сбор через ~20с
-last_update=$((BOOT - UPDATE_INTERVAL + 60))     # первый update через ~60с
+last_collect=$((BOOT - COLLECT_INTERVAL + 20))
+last_update=$((BOOT - UPDATE_INTERVAL + 60))
 
 log "ready: PROFILE=${PROFILE:-default} ACL=${DNS_ACL_RENDER} collect=${COLLECT_INTERVAL}s update=${UPDATE_INTERVAL}s"
 
