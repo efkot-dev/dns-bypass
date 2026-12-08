@@ -1,10 +1,12 @@
-# dns-bypass / Debian 13 + PowerDNS repo (pin rec-52 / dnsdist-19)
+# dns-bypass / Debian 13 + PowerDNS repo, последние стабильные ветки.
+# Suite у PowerDNS = <dist>-<product>-<series>, компонент main.
+# trixie содержит rec-54 / dnsdist-21 (stable). При выходе нового stable:
+# бампнуть ARG + прочитать Upgrade Guide (правило 4 AGENTS.md).
 FROM debian:trixie-slim
 
-# Если для suite нет нужного компонента в repo.powerdns.com — переопределить при сборке
 ARG PDNS_SUITE=trixie
-ARG PDNS_REC_COMPONENT=rec-52
-ARG PDNS_DNSDIST_COMPONENT=dnsdist-19
+ARG PDNS_REC_SERIES=rec-54
+ARG PDNS_DNSDIST_SERIES=dnsdist-21
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -13,11 +15,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
  && install -d /etc/apt/keyrings \
  && curl -fsSL https://repo.powerdns.com/FD380FBB-pub.asc \
       -o /etc/apt/keyrings/powerdns.asc \
- && echo "deb [signed-by=/etc/apt/keyrings/powerdns.asc] http://repo.powerdns.com/debian ${PDNS_SUITE} ${PDNS_REC_COMPONENT} ${PDNS_DNSDIST_COMPONENT}" \
-      > /etc/apt/sources.list.d/powerdns.list \
+ && { \
+      echo "deb [signed-by=/etc/apt/keyrings/powerdns.asc] http://repo.powerdns.com/debian ${PDNS_SUITE}-${PDNS_REC_SERIES} main"; \
+      echo "deb [signed-by=/etc/apt/keyrings/powerdns.asc] http://repo.powerdns.com/debian ${PDNS_SUITE}-${PDNS_DNSDIST_SERIES} main"; \
+    } > /etc/apt/sources.list.d/powerdns.list \
  && printf 'Package: pdns-recursor dnsdist\nPin: origin repo.powerdns.com\nPin-Priority: 600\n' \
       > /etc/apt/preferences.d/powerdns \
- && apt-get update && apt-get install -y --no-install-recommends \
+ && apt-get update \
+ && apt-cache policy dnsdist pdns-recursor \
+ && apt-get install -y --no-install-recommends \
       dnsdist pdns-recursor \
       dnsutils openssl curl ca-certificates procps util-linux tzdata \
  && apt-get purge -y gnupg && apt-get autoremove -y \
