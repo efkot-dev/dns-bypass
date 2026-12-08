@@ -1,0 +1,24 @@
+# Точные зоны, запрещённые к авто-bypass (grep -Fxv).
+# На manual-approved.lst НЕ действует — ручные решения оператора важнее.
+
+# DNS-сервисы/резолверы (не абонентские зоны)
+adguard.com
+dns.adguard.com
+unfiltered.adguard-dns.com
+cloudflare-dns.com
+dns.google
+
+# Реклама/трекинг
+ad.doubleclick.net
+doubleclick.net
+amplitude.com
+googleadservices.com
+
+# Вендорские/служебные/широкие
+adobe.net
+cdninstagram.com
+gvt1.com
+intel.com
+nvidia.com
+play.google.com
+ubnt.com
