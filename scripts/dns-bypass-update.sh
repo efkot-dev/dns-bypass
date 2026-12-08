@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # dns-bypass / конвейер: внешние списки ∩ observed − deny ∩ DoT-проба → dynamic apply
+# set -e + [[ cond ]] && cmd убивает при ЛОЖНОМ условии — все условия через if/then/fi.
 set -euo pipefail
 source "$(dirname "$0")/lib/runtime.sh"
 
@@ -39,7 +40,6 @@ touch "$APPROVED" "$MANUAL" "$PROBED_OK" "$PROBED_FAIL" "$CANDIDATES"
 
 log() { echo "$(date -Is) $*" | tee -a "$LOG"; }
 
-# Защита от параллельных запусков (timer + ручной)
 exec 9>/run/lock/dns-bypass-update.lock
 flock -n 9 || { log "SKIP another update running"; exit 0; }
 
@@ -51,7 +51,7 @@ if [[ -r "$URLS_CONF" ]]; then
   mapfile -t URLS < <(grep -Ev '^[[:space:]]*(#|$)' "$URLS_CONF" |
     sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
 fi
-((${#URLS[@]} == 0)) && log "WARN no URLs in $URLS_CONF"
+if ((${#URLS[@]} == 0)); then log "WARN no URLs in $URLS_CONF"; fi
 
 : > "$EXTERNAL_RAW"
 for url in "${URLS[@]}"; do
@@ -63,11 +63,11 @@ for url in "${URLS[@]}"; do
     rm -f "$fname.tmp"
     log "WARN fetch failed $url"
   fi
-  [[ -s "$fname" ]] && cat "$fname" >> "$EXTERNAL_RAW"
+  if [[ -s "$fname" ]]; then cat "$fname" >> "$EXTERNAL_RAW"; fi
 done
 
 # ---------------------------------------------------------------
-# 2. Нормализация (поддержка и построчных, и space-separated списков)
+# 2. Нормализация
 # ---------------------------------------------------------------
 tr -d '\r' < "$EXTERNAL_RAW" |
   sed -E 's/#.*$//' |
@@ -78,7 +78,7 @@ tr -d '\r' < "$EXTERNAL_RAW" |
   sort -u > "$EXTERNAL_NORM"
 
 # ---------------------------------------------------------------
-# 3. Deny-политика: суффиксы + точные зоны + подстроки (никаких мега-regex)
+# 3. Deny-политика: суффиксы + точные зоны + подстроки (grep -F)
 # ---------------------------------------------------------------
 DENY_SUFFIX_REGEX='(^|\.)(ru|su|cn|xn--p1ai|local|internal|arpa)$'
 
@@ -168,7 +168,9 @@ fi
   echo "-- AUTO GENERATED. DO NOT EDIT MANUALLY."
   echo "-- Updated: $(date -Is)"
   echo "setAutoBypassZones({"
-  [[ -s "$TMP_APPROVED" ]] && sed 's/.*/  "&",/' "$TMP_APPROVED"
+  if [[ -s "$TMP_APPROVED" ]]; then
+    sed 's/.*/  "&",/' "$TMP_APPROVED"
+  fi
   echo "})"
 } > "$TMP_LUA"
 
@@ -180,7 +182,7 @@ fi
 # ---------------------------------------------------------------
 # 8. Применение: check-config → dynamic dofile → rollback+restart
 # ---------------------------------------------------------------
-[[ -f "$OUT_LUA" ]] && cp -a "$OUT_LUA" "$OUT_LUA.bak"
+if [[ -f "$OUT_LUA" ]]; then cp -a "$OUT_LUA" "$OUT_LUA.bak"; fi
 mv "$TMP_LUA" "$OUT_LUA"
 
 rollback_file() {
