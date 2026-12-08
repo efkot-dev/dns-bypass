@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # dns-bypass / PID1: рендер конфигов, проверка томов, супервизор recursor+dnsdist, sleep-loop планировщик
-# Все шаги логируются в stdout (=> /container logs в ROS): set -e иначе умирает молча.
+# set -e + [[ cond ]] && cmd убивает при ЛОЖНОМ условии — все условия через if/then/fi.
 set -euo pipefail
 
 CONF_TPL=/opt/dns-bypass/configs
@@ -11,8 +11,10 @@ POLICY=/etc/dns-bypass
 LOGD=/var/log/dns-bypass
 AUTO=/etc/dnsdist/conf.d/auto-bypass.lua
 
-log()  { echo "$(date -Is) entrypoint: $*"; }
-die()  { log "FATAL: $*"; exit 1; }
+log() { echo "$(date -Is) entrypoint: $*"; }
+die() { log "FATAL: $*"; exit 1; }
+# Видимая причина падения в stdout (=> /log при logging=yes в rsc)
+trap 'log "FATAL: exit at line $LINENO cmd=${BASH_COMMAND}"' ERR
 
 log "boot profile=${PROFILE:-default} tz=${TZ:-UTC}"
 
@@ -20,23 +22,25 @@ install -d /etc/dnsdist/conf.d /etc/powerdns/recursor.d "$POLICY" "$STATE" "$LOG
            /run/lock /var/run/pdns-recursor || die "cannot create runtime dirs"
 
 # ---------------------------------------------------------------
-# 0. Проверка записи в тома (container store / read-only = частая ROS-грабля)
+# 0. Проверка записи в тома (container store / read-only = ROS-грабля)
 # ---------------------------------------------------------------
 for d in "$STATE" "$POLICY"; do
   if ! touch "$d/.wtest" 2>/dev/null; then
-    die "том $d не writable (смонтирован как container store или read-only); пересоздайте каталог как type=directory в rsc"
+    die "том $d не writable (container store/read-only); пересоздайте каталог type=directory в rsc"
   fi
   rm -f "$d/.wtest"
 done
 log "volumes writable: $STATE $POLICY"
 
 # ---------------------------------------------------------------
-# 1. Policy и manual — сеем ТОЛЬКО если нет (правки оператора живут в томе)
+# 1. Policy и manual — сеем ТОЛЬКО если нет (правки оператора в томе)
 # ---------------------------------------------------------------
 for f in urls.conf deny-exact.lst deny-substrings.lst; do
-  [[ -f "$POLICY/$f" ]] || cp "$CONF_TPL/dns-bypass/$f" "$POLICY/$f" || die "cannot seed $POLICY/$f"
+  if [[ ! -f "$POLICY/$f" ]]; then
+    cp "$CONF_TPL/dns-bypass/$f" "$POLICY/$f" || die "cannot seed $POLICY/$f"
+  fi
 done
-[[ -f "$STATE/manual-approved.lst" ]] || : > "$STATE/manual-approved.lst"
+if [[ ! -f "$STATE/manual-approved.lst" ]]; then : > "$STATE/manual-approved.lst"; fi
 touch "$STATE/approved.lst" "$STATE/probed-ok.lst" "$STATE/probed-fail.lst"
 
 # ---------------------------------------------------------------
@@ -67,28 +71,33 @@ esac
 # ---------------------------------------------------------------
 # 4. Санитизация строковых значений (Lua+sed совместимость)
 # ---------------------------------------------------------------
-[[ "${WEB_PASSWORD:-CHANGE_ME}" == "CHANGE_ME" ]] && log "WARN WEB_PASSWORD=CHANGE_ME — задайте env!"
 pw_raw="${WEB_PASSWORD:-CHANGE_ME}"
+if [[ "$pw_raw" == "CHANGE_ME" ]]; then log "WARN WEB_PASSWORD=CHANGE_ME — задайте env!"; fi
 # удаляем символы, ломающие Lua-строку и sed-замену: " \ | &
 pw_safe="$(printf '%s' "$pw_raw" | tr -d '"\\|&')"
-[[ "$pw_safe" != "$pw_raw" ]] && log "WARN WEB_PASSWORD sanitized (removed \" \\ | &)"
+if [[ "$pw_safe" != "$pw_raw" ]]; then log "WARN WEB_PASSWORD sanitized (removed \" \\ | &)"; fi
 WEB_PASSWORD="$pw_safe"
 
-# DNS_ACL: только валидные CIDR, кавычки добавляем сами (безопасно для sed |)
 acl_quoted=""; acl_plain=""
 IFS=',' read -ra nets <<< "${DNS_ACL:-127.0.0.1/32}"
 for n in "${nets[@]}"; do
   n="$(echo "$n" | tr -d '[:space:]')"
-  [[ "$n" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]] || { log "WARN skip invalid ACL entry: $n"; continue; }
-  acl_quoted+="\"$n\", "
-  acl_plain+="$n, "
+  if [[ "$n" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$ ]]; then
+    acl_quoted+="\"$n\", "
+    acl_plain+="$n, "
+  else
+    log "WARN skip invalid ACL entry: $n"
+  fi
 done
-[[ "$acl_plain" != *"127.0.0.1/32"* ]] && { acl_quoted+="\"127.0.0.1/32\", "; acl_plain+="127.0.0.1/32, "; }
+if [[ "$acl_plain" != *"127.0.0.1/32"* ]]; then
+  acl_quoted+="\"127.0.0.1/32\", "
+  acl_plain+="127.0.0.1/32, "
+fi
 DNS_ACL_RENDER="${acl_quoted%, }"
 WEB_ACL_RENDER="${acl_plain}::1/128"
 
 RU_SPLIT_BOOL=false
-[[ "${RU_SPLIT:-1}" == "1" ]] && RU_SPLIT_BOOL=true
+if [[ "${RU_SPLIT:-1}" == "1" ]]; then RU_SPLIT_BOOL=true; fi
 
 # esc(): no-op на sanitized-входе, двойная защита от утечки \ & |
 esc() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
@@ -129,7 +138,9 @@ if [[ ! -f "$AUTO" ]]; then
   {
     echo "-- boot restore $(date -Is)"
     echo "setAutoBypassZones({"
-    [[ -s "$STATE/approved.lst" ]] && sed 's/.*/  "&",/' "$STATE/approved.lst"
+    if [[ -s "$STATE/approved.lst" ]]; then
+      sed 's/.*/  "&",/' "$STATE/approved.lst"
+    fi
     echo "})"
   } > "$AUTO" || die "cannot write $AUTO"
   log "auto-bypass restored: $(wc -l < "$STATE/approved.lst") zones"
@@ -137,7 +148,7 @@ fi
 
 log "check-config"
 if ! dnsdist --check-config -C "$DD_CONF"; then
-  die "dnsdist --check-config failed (см. stderr выше: шаблонизация/ Lua-синтаксис)"
+  die "dnsdist --check-config failed (см. stderr выше: шаблонизация/Lua-синтаксис)"
 fi
 
 # ---------------------------------------------------------------
@@ -170,10 +181,12 @@ start_rc
 start_dd
 
 for _ in $(seq 1 30); do
-  dnsdist -C "$DD_CONF" -c -e 'showVersion()' >/dev/null 2>&1 && break
+  if dnsdist -C "$DD_CONF" -c -e 'showVersion()' >/dev/null 2>&1; then break; fi
   sleep 1
 done
-dnsdist -C "$DD_CONF" -c -e 'showVersion()' >/dev/null 2>&1 || die "dnsdist не поднялся за 30с"
+if ! dnsdist -C "$DD_CONF" -c -e 'showVersion()' >/dev/null 2>&1; then
+  die "dnsdist не поднялся за 30с"
+fi
 
 BOOT=$(date +%s)
 COLLECT_INTERVAL="${COLLECT_INTERVAL:-60}"
@@ -184,8 +197,8 @@ last_update=$((BOOT - UPDATE_INTERVAL + 60))
 log "ready: PROFILE=${PROFILE:-default} ACL=${DNS_ACL_RENDER} collect=${COLLECT_INTERVAL}s update=${UPDATE_INTERVAL}s"
 
 while :; do
-  kill -0 "$RC_PID" 2>/dev/null || { log "recursor died — restart"; start_rc; }
-  kill -0 "$DD_PID" 2>/dev/null || { log "dnsdist died — restart"; start_dd; }
+  if ! kill -0 "$RC_PID" 2>/dev/null; then log "recursor died — restart"; start_rc; fi
+  if ! kill -0 "$DD_PID" 2>/dev/null; then log "dnsdist died — restart"; start_dd; fi
 
   now=$(date +%s)
   if (( now - last_collect >= COLLECT_INTERVAL )); then
