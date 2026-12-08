@@ -1,0 +1,5 @@
+# Не долбить мёртвые/заблокированные NS; короткий timeout для живых
+outgoing:
+  network_timeout: 500
+  server_down_throttle_time: 300
+  non_resolving_ns_throttle_time: 300
