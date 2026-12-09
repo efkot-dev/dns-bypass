@@ -10,7 +10,7 @@ webservice:
   webserver: true            # <-- включатель, без него порт не поднимется
   address: 0.0.0.0           # <-- только IP, без :8082
   port: 8082                 # <-- порт отдельно
-  password: "Lentaruk8Pssslo!"
+  password: {{WEB_PASSWORD}}
   allow_from:
     - 172.16.0.0/23
     - 127.0.0.0/8
