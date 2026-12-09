@@ -38,6 +38,12 @@ RUN chmod +x /entrypoint.sh /usr/local/sbin/dns-bypass-*.sh \
  && install -d /etc/dnsdist/conf.d /etc/powerdns/recursor.d /etc/dns-bypass \
       /var/lib/dns-bypass /var/log/dns-bypass /run/lock /var/run/pdns-recursor
 
+# Версия обвязки: OCI-label (в ROS виден в image-labels / config-json)
+# и файлом внутри образа. CI передаёт VERSION build-arg'ом; локально = dev.
+ARG VERSION=dev
+RUN echo "${VERSION}" > /opt/dns-bypass/VERSION
+LABEL org.opencontainers.image.version="${VERSION}"
+
 ENV DNS_ACL="127.0.0.1/32" \
     WEB_PASSWORD="CHANGE_ME" \
     WEB_LISTEN="0.0.0.0:8083" \
