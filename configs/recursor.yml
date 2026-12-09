@@ -1,16 +1,36 @@
-# dns-bypass / pdns-recursor 5.2.x, YAML-режим
+# dns-bypass / pdns-recursor 5.4.x, YAML-режим
 recursor:
   include_dir: /etc/powerdns/recursor.d
   threads: {{RC_THREADS}}
+    tcp_threads: 4           # было 1 (дефолт)
+  stats_ringbuffer_entries: 20000
+
+outgoing:
+  network_timeout: 500                    # мс (было 1500 по дефолту)
+
+webservice:
+  webserver: true            # <-- включатель, без него порт не поднимется
+  address: 0.0.0.0           # <-- только IP, без :8082
+  port: 8082                 # <-- порт отдельно
+  password: "Lentaruk8Pssslo!"
+  allow_from:
+    - 172.16.0.0/23
+    - 127.0.0.0/8
 
 incoming:
   listen:
     - 127.0.0.1
   port: 5300
+  # С Proxy Protocol allow_from применяется к адресу клиента из PP-заголовка,
+  # а не к 127.0.0.1. Реальный фильтр клиентов — setACL в dnsdist,
+  # recursor слушает только loopback, поэтому здесь все сети.
   allow_from:
-    - 127.0.0.1
+    - 0.0.0.0/0
+    - ::/0
+  # PP-заголовки доверяем только локальному dnsdist
   proxy_protocol_from:
-    - 127.0.0.1
+    - 127.0.0.0/8
+    - ::1/128
 
 dnssec:
   validation: validate
