@@ -2,11 +2,9 @@
 recursor:
   include_dir: /etc/powerdns/recursor.d
   threads: {{RC_THREADS}}
-    tcp_threads: 4           # было 1 (дефолт)
-  stats_ringbuffer_entries: 20000
+  tcp_threads: 4           # было 1 (дефолт)
 
-outgoing:
-  network_timeout: 500                    # мс (было 1500 по дефолту)
+
 
 webservice:
   webserver: true            # <-- включатель, без него порт не поднимется
