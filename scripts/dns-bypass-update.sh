@@ -38,7 +38,8 @@ PROBE_TIMEOUT="${PROBE_TIMEOUT:-2}"
 mkdir -p "$STATE_DIR" "$SRC_DIR" "$LOG_DIR" "$(dirname "$OUT_LUA")"
 touch "$APPROVED" "$MANUAL" "$PROBED_OK" "$PROBED_FAIL" "$CANDIDATES"
 
-log() { echo "$(date -Is) $*" | tee -a "$LOG"; }
+# Пишем в файл напрямую (без tee): entrypoint редиректит stdout сюда же → tee давал дубль.
+log() { echo "$(date -Is) $*" >> "$LOG"; }
 
 exec 9>/run/lock/dns-bypass-update.lock
 flock -n 9 || { log "SKIP another update running"; exit 0; }
