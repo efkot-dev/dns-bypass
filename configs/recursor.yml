@@ -2,18 +2,6 @@
 recursor:
   include_dir: /etc/powerdns/recursor.d
   threads: {{RC_THREADS}}
-  tcp_threads: 4           # было 1 (дефолт)
-
-
-
-webservice:
-  webserver: true            # <-- включатель, без него порт не поднимется
-  address: 0.0.0.0           # <-- только IP, без :8082
-  port: 8082                 # <-- порт отдельно
-  password: {{WEB_PASSWORD}}
-  allow_from:
-    - 172.16.0.0/23
-    - 127.0.0.0/8
 
 incoming:
   listen:
@@ -43,3 +31,12 @@ packetcache:
 logging:
   disable_syslog: true
   quiet: true
+
+# Дашборд рекурсора (:8082), те же креды/ACL, что у dnsdist web.
+# api_key НЕ задаём — REST API закрыт, дашборд работает по паролю.
+webservice:
+  webserver: true
+  address: 0.0.0.0
+  port: 8082
+  password: "{{WEB_PASSWORD}}"
+  allow_from: [{{DNS_ACL}}, "::1/128"]
