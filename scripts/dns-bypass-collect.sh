@@ -9,6 +9,8 @@ LOG_FILE="$LOG_DIR/collect.log"
 
 MAX_ENTRIES="${DNS_BYPASS_MAX_ENTRIES:-100000}"
 MAX_LABEL_WINDOW="${DNS_BYPASS_MAX_LABEL_WINDOW:-6}"
+#Retention истории снапшотов (поминутные, 7 файлов/прогон). Дефолт 24ч ≈ 10k файлов.
+HISTORY_KEEP_HOURS="${DNS_BYPASS_HISTORY_KEEP_HOURS:-24}"
 
 OBSERVED_QNAMES="$STATE_DIR/observed-servfail-qnames.lst"
 OBSERVED_CANDIDATES="$STATE_DIR/observed-servfail-candidates.lst"
@@ -18,7 +20,9 @@ CURRENT_DEAD_IPS="$STATE_DIR/current-dead-ips.lst"
 mkdir -p "$STATE_DIR" "$HISTORY_DIR" "$LOG_DIR"
 touch "$OBSERVED_QNAMES" "$OBSERVED_CANDIDATES" "$OBSERVED_ZONES" "$CURRENT_DEAD_IPS"
 
-log() { echo "$(date -Is) $*" | tee -a "$LOG_FILE"; }
+# Пишем в файл напрямую (без tee): entrypoint уже редиректит stdout сюда же,
+# tee давал дубль каждой строки. В systemd-режиме файл тоже пишется.
+log() { echo "$(date -Is) $*" >> "$LOG_FILE"; }
 
 TS="$(date +%s)"
 RAW_THROTTLE="$HISTORY_DIR/throttle-$TS.txt"
@@ -29,7 +33,7 @@ CANDIDATES="$HISTORY_DIR/candidates-$TS.lst"
 ZONES="$HISTORY_DIR/zones-$TS.lst"
 DEAD_IPS="$HISTORY_DIR/dead-ips-$TS.lst"
 
-log "START collect max_entries=$MAX_ENTRIES window=$MAX_LABEL_WINDOW"
+log "START collect max_entries=$MAX_ENTRIES window=$MAX_LABEL_WINDOW keep=${HISTORY_KEEP_HOURS}h"
 
 rec_control dump-throttlemap "$RAW_THROTTLE" 2>>"$LOG_FILE" || true
 rec_control top-servfail-queries "$MAX_ENTRIES" > "$RAW_TOP" 2>>"$LOG_FILE" || true
@@ -101,11 +105,7 @@ cp -f "$DEAD_IPS" "$CURRENT_DEAD_IPS"
 
 log "OK new_q=$(wc -l < "$QNAMES") new_cand=$(wc -l < "$CANDIDATES") new_z=$(wc -l < "$ZONES") dead_ip=$(wc -l < "$DEAD_IPS") total_q=$(wc -l < "$OBSERVED_QNAMES") total_cand=$(wc -l < "$OBSERVED_CANDIDATES") total_z=$(wc -l < "$OBSERVED_ZONES")"
 
-# 5. История — 7 дней
-find "$HISTORY_DIR" -type f \
-  \( -name 'throttle-*.txt' -o -name 'top-servfail-*.txt' -o -name 'failedservers-*.txt' \
-     -o -name 'qnames-*.lst' -o -name 'candidates-*.lst' -o -name 'zones-*.lst' \
-     -o -name 'dead-ips-*.lst' \) \
-  -mtime +7 -delete 2>/dev/null || true
+# 5. История — retention по возрасту (history — чистый архив, конвейер его не читает)
+find "$HISTORY_DIR" -type f -mmin "+$((HISTORY_KEEP_HOURS * 60))" -delete 2>/dev/null || true
 
 log "DONE"
