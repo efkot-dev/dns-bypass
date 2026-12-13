@@ -2,7 +2,7 @@
 # dns-bypass / PID1 в стиле mikrobill-full:
 #  - set -u БЕЗ set -e: ошибки обрабатываются вручную (if ! cmd; then die; fi),
 #    чтобы падение давало внятное сообщение, а не голый exit 1.
-#  - exec tee в файл на томе: ROS /log не тянет кириллицу и <> из C++-имён типов,
+#  - exec в файл на томе: ROS /log не тянет кириллицу и <> из C++-имён типов,
 #    читаем /var/lib/dns-bypass/entrypoint.log через /container shell.
 #  - однократный лог (guard), супервизор recursor+dnsdist, sleep-loop планировщик.
 set -u
@@ -22,7 +22,15 @@ EP_LOG="$STATE/entrypoint.log"
 if [ "${DNS_BYPASS_LOG_SET:-0}" != "1" ]; then
   export DNS_BYPASS_LOG_SET=1
   mkdir -p "$STATE" "$LOGD" 2>/dev/null || true
-  exec > >(tee -a "$EP_LOG") 2>&1
+  # ротация при старте: том переживает repull, лог не должен расти вечно
+  if [ -f "$EP_LOG" ]; then
+    if tail -n 5000 "$EP_LOG" > "$EP_LOG.tmp" 2>/dev/null; then
+      mv "$EP_LOG.tmp" "$EP_LOG"
+    fi
+  fi
+  # фильтр шума: console-connection (healthcheck/audit) и rec_control-команды collector'а.
+  # backend up/down, warning/error и строки entrypoint остаются.
+  exec > >(grep --line-buffered -Ev 'subsystem="console-connection"|Received rec_control command' | tee -a "$EP_LOG") 2>&1
 fi
 
 log() { echo "$(date -Is) entrypoint: $*"; }
